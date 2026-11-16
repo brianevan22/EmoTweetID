@@ -1,5 +1,6 @@
-"""Dashboard Streamlit EmoTweetID. Membaca hasil di results/ (jalankan skrip 01-04 dulu)."""
+"""Dashboard Streamlit EmoTweetID. Membaca hasil di results/ dan Firebase Realtime Database."""
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -7,21 +8,39 @@ import numpy as np
 import pandas as pd
 import plotly.express as px
 import plotly.graph_objects as go
+import requests
 import streamlit as st
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from config import EMOTIONS, MODELS, RES  # noqa: E402
 
 st.set_page_config(page_title="EmoTweetID Dashboard", page_icon="📊", layout="wide")
+FIREBASE_URL = os.environ.get(
+    "FIREBASE_DB_URL",
+    "https://emotweetid-default-rtdb.asia-southeast1.firebasedatabase.app",
+).rstrip("/")
+
 COL = {"anger": "#D64545", "disgust": "#7A8F3A", "fear": "#7E57C2",
        "joy": "#F2B01E", "sadness": "#3F78C4", "surprise": "#E8833A"}
 ID = {"anger": "Marah", "disgust": "Jijik", "fear": "Takut", "joy": "Senang", "sadness": "Sedih", "surprise": "Terkejut"}
 
 
+@st.cache_data(ttl=300)
+def fload(path=""):
+    """Ambil data JSON langsung dari Firebase Realtime Database (REST API)."""
+    url = f"{FIREBASE_URL}/{path.strip('/')}.json" if path else f"{FIREBASE_URL}/.json"
+    try:
+        r = requests.get(url, timeout=8)
+        r.raise_for_status()
+        return r.json()
+    except Exception:
+        return None
+
+
 @st.cache_data
 def jload(name):
     p = RES / name
-    return json.loads(p.read_text()) if p.exists() else None
+    return json.loads(p.read_text(encoding="utf-8")) if p.exists() else None
 
 
 @st.cache_data
@@ -49,7 +68,12 @@ def landis(k):
 
 
 def verdicts():
-    m, c, h3 = jload("metrics.json"), jload("corpus_summary.json"), jload("h3.json")
+    fb_hip = fload("hipotesis")
+    if fb_hip:
+        order = ["H1", "H2", "H3"]
+        return [(k, fb_hip[k]["statistik"], fb_hip[k]["keputusan"]) for k in order if k in fb_hip]
+
+    m, h3 = jload("metrics.json"), jload("h3.json")
     rows = []
     h1 = (m or {}).get("h1")
     if h1:
@@ -70,37 +94,149 @@ def verdicts():
 
 
 # ------------------------------------------------------------------ sidebar
+fb_data = fload()
 st.sidebar.title("EmoTweetID")
 st.sidebar.caption("Klasifikasi emosi dan pemodelan topik pada 3,1 juta tweet berbahasa Indonesia")
-page = st.sidebar.radio("Halaman", ["Ringkasan", "Audit data", "H1 · Kinerja model", "H2 · Kesesuaian label",
-                                    "Distribusi emosi korpus", "H3 · Topik per emosi", "Coba prediksi", "Unduh hasil"])
+if fb_data:
+    st.sidebar.success("Terhubung ke Firebase RTDB")
+else:
+    st.sidebar.warning("Mode lokal (Firebase tidak terjangkau)")
+
+page = st.sidebar.radio(
+    "Halaman",
+    [
+        "Ringkasan",
+        "Database Live (Firebase)",
+        "Audit data",
+        "H1 · Kinerja model",
+        "H2 · Kesesuaian label",
+        "Distribusi emosi korpus",
+        "H3 · Topik per emosi",
+        "Coba prediksi",
+        "Unduh hasil",
+    ],
+)
 st.sidebar.divider()
 st.sidebar.caption("Label hasil model adalah prediksi, bukan label manusia. Data tidak mewakili seluruh tweet Indonesia (diambil berbasis kata kunci emosi).")
 
 # ------------------------------------------------------------------ Ringkasan
 if page == "Ringkasan":
     st.title("Ringkasan hasil penelitian")
+    fb_ring = (fb_data or {}).get("ringkasan")
+    fb_dist = (fb_data or {}).get("distribusi_emosi")
+    fb_met = (fb_data or {}).get("metrik")
     m, c, a = jload("metrics.json"), jload("corpus_summary.json"), jload("audit.json")
+
     cols = st.columns(4)
-    cols[0].metric("Tweet pada korpus", fmt(a["n_corpus_raw"]) if a else "–")
-    cols[1].metric("Tweet berlabel manusia", fmt(a["n_human"]) if a else "–")
-    cols[2].metric("Tweet berlabel model", fmt(c["n_labeled"]) if c else "–")
-    cols[3].metric("Model terbaik", m["best_model"] if m else "–",
-                   f"macro-F1 {m['models'][m['best_model']]['macro_f1']:.3f}" if m else None)
-    if c and c.get("is_sample"):
+    n_raw = fb_ring["korpus_total"] if fb_ring else (a["n_corpus_raw"] if a else None)
+    n_hum = fb_ring["tweet_berlabel_manusia"] if fb_ring else (a["n_human"] if a else None)
+    n_lab = fb_ring["sampel_berlabel"] if fb_ring else (c["n_labeled"] if c else None)
+    cols[0].metric("Tweet pada korpus", fmt(n_raw) if n_raw else "–")
+    cols[1].metric("Tweet berlabel manusia", fmt(n_hum) if n_hum else "–")
+    cols[2].metric("Sampel berlabel model", fmt(n_lab) if n_lab else "–",
+                   f"{fmt(fb_ring['sampel_di_database'])} di DB" if fb_ring else None, delta_color="off")
+
+    if fb_met:
+        best_name = max(fb_met, key=lambda k: fb_met[k]["macro_f1"])
+        cols[3].metric("Model terbaik", best_name, f"macro-F1 {fb_met[best_name]['macro_f1']:.3f}")
+    elif m:
+        cols[3].metric("Model terbaik", m["best_model"], f"macro-F1 {m['models'][m['best_model']]['macro_f1']:.3f}")
+    else:
+        cols[3].metric("Model terbaik", "–")
+
+    if fb_ring:
+        st.info(
+            f"Data ringkasan dimuat langsung dari **Firebase Realtime Database** "
+            f"(sampel acak {fmt(fb_ring['sampel_berlabel'])} dari {fmt(fb_ring['setelah_dedup_dan_tanpa_human'])} tweet bersih; "
+            f"{fmt(fb_ring['sampel_di_database'])} baris tersimpan di MySQL)."
+        )
+    elif c and c.get("is_sample"):
         st.warning(f"Pelabelan dijalankan pada sampel acak {fmt(c['n_labeled'])} tweet, bukan seluruh korpus.")
+
     st.subheader("Status pengujian hipotesis")
     v = verdicts()
     if v:
         st.dataframe(pd.DataFrame(v, columns=["Hipotesis", "Statistik", "Keputusan"]), hide_index=True)
-        st.caption("Keputusan dihitung otomatis dari hasil di folder results/. Pada data berjumlah jutaan, p-value hampir selalu kecil; nilai ukuran efek perlu dibaca bersama.")
+        st.caption("Pada data berjumlah jutaan, p-value hampir selalu kecil; nilai ukuran efek perlu dibaca bersama.")
     else:
         st.info("Belum ada hasil pengujian. Jalankan skrip 02 dan 04.")
-    if c:
+
+    if fb_dist:
+        d = pd.DataFrame({
+            "Emosi": EMOTIONS,
+            "Jumlah": [fb_dist[e]["jumlah"] for e in EMOTIONS],
+            "Rata-rata keyakinan": [round(fb_dist[e]["rata_keyakinan"], 3) for e in EMOTIONS],
+        })
+        fig = px.bar(
+            d, x="Emosi", y="Jumlah", color="Emosi", color_discrete_map=COL,
+            hover_data=["Rata-rata keyakinan"],
+            title="Distribusi emosi hasil prediksi (sampel 100.000 baris di Firebase/MySQL)",
+        )
+        fig.update_layout(showlegend=False)
+        st.plotly_chart(fig)
+    elif c:
         d = pd.DataFrame({"Emosi": EMOTIONS, "Jumlah": [c["counts_all"][e] for e in EMOTIONS]})
         fig = px.bar(d, x="Emosi", y="Jumlah", color="Emosi", color_discrete_map=COL, title="Distribusi emosi hasil prediksi pada korpus")
         fig.update_layout(showlegend=False)
         st.plotly_chart(fig)
+
+# ------------------------------------------------------------------ Firebase Live
+elif page == "Database Live (Firebase)":
+    st.title("Integrasi Cloud NoSQL · Firebase Realtime Database")
+    if not fb_data:
+        st.error(f"Gagal mengambil data dari `{FIREBASE_URL}`. Periksa koneksi internet atau Rules `.read` di Firebase.")
+        st.stop()
+
+    st.caption(f"Sumber data langsung: `{FIREBASE_URL}` (pipeline MySQL → `push_firebase.py` → Firebase RTDB)")
+    if st.button("Segarkan data dari Firebase"):
+        st.cache_data.clear()
+        st.rerun()
+
+    ring = fb_data.get("ringkasan", {})
+    c = st.columns(4)
+    c[0].metric("Korpus mentah", fmt(ring.get("korpus_total", 0)))
+    c[1].metric("Korpus bersih (dedup)", fmt(ring.get("setelah_dedup_dan_tanpa_human", 0)))
+    c[2].metric("Sampel di MySQL", fmt(ring.get("sampel_di_database", 0)))
+    c[3].metric("Keyakinan tinggi (≥ 0,58)", fmt(ring.get("n_keyakinan_tinggi", 0)),
+                f"rata-rata {ring.get('rata_keyakinan', 0):.3f}", delta_color="off")
+
+    st.subheader("Perbandingan distribusi emosi (Firebase)")
+    d_all = fb_data.get("distribusi_emosi", {})
+    d_hi = fb_data.get("distribusi_keyakinan_tinggi", {})
+    d_hum = fb_data.get("distribusi_label_manusia", {})
+    comp = pd.DataFrame([
+        {
+            "Emosi": f"{e} ({ID[e]})",
+            "Semua Sampel (100k)": d_all.get(e, {}).get("jumlah", 0),
+            "Rata-rata Keyakinan": round(d_all.get(e, {}).get("rata_keyakinan", 0), 3),
+            "Keyakinan Tinggi (≥ 0,58)": d_hi.get(e, 0),
+            "Label Manusia (2.214)": d_hum.get(e, 0),
+        }
+        for e in EMOTIONS
+    ])
+    st.dataframe(comp, hide_index=True, use_container_width=True)
+
+    col_l, col_r = st.columns(2)
+    with col_l:
+        st.subheader("Metrik evaluasi model (node `/metrik`)")
+        met = fb_data.get("metrik", {})
+        if met:
+            df_met = pd.DataFrame([{"Model": k, **v} for k, v in met.items()]).sort_values("macro_f1", ascending=False)
+            st.dataframe(df_met.round(4), hide_index=True, use_container_width=True)
+
+    with col_r:
+        st.subheader("Top 10 topik terbesar (node `/topik`)")
+        top = fb_data.get("topik", {})
+        if top:
+            df_top = pd.DataFrame(list(top.values())).sort_values("jumlah", ascending=False).head(10)
+            st.dataframe(df_top[["topik_id", "kata_kunci", "jumlah"]], hide_index=True, use_container_width=True)
+
+    st.subheader("Contoh tweet keyakinan tertinggi per emosi (node `/contoh_tweet`)")
+    contoh = fb_data.get("contoh_tweet", {})
+    emo_sel = st.selectbox("Pilih emosi untuk melihat sampel tweet dari Firebase", EMOTIONS, format_func=lambda x: f"{x} ({ID[x]})")
+    items = contoh.get(emo_sel, [])
+    if items:
+        st.dataframe(pd.DataFrame(items).rename(columns={"tweet": "Teks Tweet", "keyakinan": "Skor Keyakinan"}), hide_index=True, use_container_width=True)
 
 # ------------------------------------------------------------------ Audit
 elif page == "Audit data":
@@ -241,7 +377,6 @@ elif page == "Distribusi emosi korpus":
                                labels=dict(z="Skor z log-odds", word="")))
 
 # ------------------------------------------------------------------ H3
-# ------------------------------------------------------------------ H3
 elif page == "H3 · Topik per emosi":
     st.title("H3 · Topik dominan per emosi")
     h3 = need(jload("h3.json"), "04_topics.py")
@@ -255,8 +390,7 @@ elif page == "H3 · Topik per emosi":
     c[3].metric("Koherensi c_v", f"{h3['coherence_cv']:.3f}" if h3.get("coherence_cv") else "–")
     st.caption(f"{h3['n_topics']} topik; {h3['outlier_share']:.1%} tweet tidak masuk topik (outlier) dan dikeluarkan dari uji. Kriteria ukuran efek mengikuti konvensi Cohen untuk tabel besar dan hanya pedoman kasar.")
     topics = [t for t in tj if t["topic"] != -1]
-    
-    # PERBAIKAN: Buat mapping label dengan kunci bertipe int maupun str agar aman saat rename kolom
+
     label = {}
     for t in topics:
         text = f"T{t['topic']}: " + ", ".join(t["words"][:3])
@@ -281,6 +415,7 @@ elif page == "H3 · Topik per emosi":
         mp["topic"] = mp.topic.astype(str)
         st.plotly_chart(px.scatter(mp, x="x", y="y", color=by, hover_data=["tweet"], opacity=0.6,
                                    color_discrete_map=COL if by == "label" else None, title="Peta topik (UMAP 2D, sampel)").update_layout(height=560))
+
 # ------------------------------------------------------------------ Prediksi
 elif page == "Coba prediksi":
     st.title("Deteksi emosi dari teks")
@@ -292,7 +427,7 @@ elif page == "Coba prediksi":
         if meta.exists():
             import torch
             from transformers import AutoModelForSequenceClassification, AutoTokenizer
-            ml = json.loads(meta.read_text())["max_len"]
+            ml = json.loads(meta.read_text(encoding="utf-8"))["max_len"]
             tok = AutoTokenizer.from_pretrained(MODELS / "final")
             mod = AutoModelForSequenceClassification.from_pretrained(MODELS / "final").eval()
 

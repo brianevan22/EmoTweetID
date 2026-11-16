@@ -1,2 +1,3 @@
 data/EmoTweetID-Corpus.csv
 *.csv
+firebase_key.json
