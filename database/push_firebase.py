@@ -61,7 +61,7 @@ for r in rows(tem):
     payload["topik_emosi"].setdefault(tkey(r["topik_id"]), {})[r["emosi"]] = r["jumlah"]
 for r in rows(ex):
     payload["contoh_tweet"].setdefault(r["emosi"], []).append({"tweet": r["tweet"], "keyakinan": round(r["keyakinan"], 3)})
-
+print("Payload: %.1f KB" % (len(json.dumps(payload, ensure_ascii=False).encode("utf-8")) / 1024))
 if not firebase_admin._apps:
     firebase_admin.initialize_app(credentials.Certificate(str(KEY)), {"databaseURL": DB_URL})
 root = db.reference("/")

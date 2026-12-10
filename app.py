@@ -67,6 +67,12 @@ def landis(k):
     return "hampir sempurna"
 
 
+def efek_v(v, dfstar=5):
+    """Label ukuran efek Cramér's V menurut konvensi Cohen: w = V * sqrt(df*), df* = min(r, c) - 1 = 5."""
+    w = v * dfstar ** 0.5
+    return "sangat kecil" if w < 0.1 else ("kecil–sedang" if w < 0.3 else ("sedang–besar" if w < 0.5 else "besar"))
+
+
 def verdicts():
     fb_hip = fload("hipotesis")
     if fb_hip:
@@ -193,11 +199,13 @@ elif page == "Database Live (Firebase)":
         st.rerun()
 
     ring = fb_data.get("ringkasan", {})
+    thr = ring.get("ambang_keyakinan")
+    thr_txt = f"{thr:.3f}".replace(".", ",") if thr else "n/a"
     c = st.columns(4)
     c[0].metric("Korpus mentah", fmt(ring.get("korpus_total", 0)))
     c[1].metric("Korpus bersih (dedup)", fmt(ring.get("setelah_dedup_dan_tanpa_human", 0)))
     c[2].metric("Sampel di MySQL", fmt(ring.get("sampel_di_database", 0)))
-    c[3].metric("Keyakinan tinggi (≥ 0,58)", fmt(ring.get("n_keyakinan_tinggi", 0)),
+    c[3].metric(f"Keyakinan tinggi (≥ {thr_txt}; sampel 200 rb)", fmt(ring.get("n_keyakinan_tinggi", 0)),
                 f"rata-rata {ring.get('rata_keyakinan', 0):.3f}", delta_color="off")
 
     st.subheader("Perbandingan distribusi emosi (Firebase)")
@@ -209,8 +217,8 @@ elif page == "Database Live (Firebase)":
             "Emosi": f"{e} ({ID[e]})",
             "Semua Sampel (100k)": d_all.get(e, {}).get("jumlah", 0),
             "Rata-rata Keyakinan": round(d_all.get(e, {}).get("rata_keyakinan", 0), 3),
-            "Keyakinan Tinggi (≥ 0,58)": d_hi.get(e, 0),
-            "Label Manusia (2.214)": d_hum.get(e, 0),
+            f"Keyakinan Tinggi (≥ {thr_txt})": d_hi.get(e, 0),
+            f"Label Manusia ({fmt(sum(d_hum.values()))})": d_hum.get(e, 0),
         }
         for e in EMOTIONS
     ])
@@ -386,9 +394,9 @@ elif page == "H3 · Topik per emosi":
     c = st.columns(4)
     c[0].metric("χ²", f"{h3['chi2']:.1f}", f"db {h3['dof']}", delta_color="off")
     c[1].metric("p-value", f"{h3['p']:.3g}")
-    c[2].metric("Cramér's V", f"{h3['cramers_v']:.3f}", "efek kecil" if h3["cramers_v"] < 0.1 else ("sedang" if h3["cramers_v"] < 0.3 else "besar"), delta_color="off")
+    c[2].metric("Cramér's V", f"{h3['cramers_v']:.3f}", efek_v(h3["cramers_v"]), delta_color="off")
     c[3].metric("Koherensi c_v", f"{h3['coherence_cv']:.3f}" if h3.get("coherence_cv") else "–")
-    st.caption(f"{h3['n_topics']} topik; {h3['outlier_share']:.1%} tweet tidak masuk topik (outlier) dan dikeluarkan dari uji. Kriteria ukuran efek mengikuti konvensi Cohen untuk tabel besar dan hanya pedoman kasar.")
+    st.caption(f"{h3['n_topics']} topik; {h3['outlier_share']:.1%} tweet tidak masuk topik (outlier) dan dikeluarkan dari uji. Ukuran efek: w = V·√df* (df* = 5) dengan batas Cohen 0,1 / 0,3 / 0,5; hanya pedoman kasar.")
     topics = [t for t in tj if t["topic"] != -1]
 
     label = {}
